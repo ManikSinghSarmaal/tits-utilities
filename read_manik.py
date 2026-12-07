@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-read_manik.py — turn a PDF into an audio file read in your cloned voice (default: manik.npz).
+read_manik.py — turn a PDF, text, or Markdown file into an audio file read in your cloned voice (default: manik.npz).
 
     python3 read_manik.py paper.pdf                  # → output_sounds/paper_manik.wav
+    python3 read_manik.py notes.txt                  # → output_sounds/notes_manik.wav
     python3 read_manik.py paper.pdf -o paper.wav --pages 3-10
     python3 read_manik.py paper.pdf --debug          # verbose log: stages, pid, RAM/CPU/MPS, timings
     python3 read_manik.py paper.pdf --search "revenue" "growth"     # only paragraphs mentioning these
@@ -132,6 +133,57 @@ def _finish(paragraphs: List[str]) -> List[str]:
         if len(re.findall(r"[A-Za-z]{2,}", p)) >= 3:   # drop crumbs: stray numbers, lone labels, table debris
             out.append(p)
     return out
+
+
+RULE_OR_DECOR = re.compile(r"^\s*[─—\-=*_★\s]{3,}\s*$")
+MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+
+
+def _clean_plain_line(line: str) -> str:
+    """Strips Markdown formatting markers from a single line of plain/Markdown text."""
+    line = MD_LINK.sub(r"\1", line)
+    line = re.sub(r"^\s*>\s?", "", line)
+    line = re.sub(r"^\s*#{1,6}\s+", "", line)
+    line = re.sub(r"^\s*[-*+]\s+", "", line)
+    line = line.replace("★", "").replace("`", "").replace("**", "").replace("__", "")
+    line = re.sub(r"[─—]{2,}", "", line)
+    return re.sub(r"\s+", " ", line).strip()
+
+
+def clean_text_file(raw_text: str, drop_references: bool = False) -> List[str]:
+    """Raw .txt/.md text in, a list of clean spoken paragraphs out (keeps short headings)."""
+    paragraphs: List[str] = []
+    current: List[str] = []
+
+    def flush() -> None:
+        if not current:
+            return
+        text = re.sub(r"\s+", " ", " ".join(current)).strip()
+        current.clear()
+        if not text:
+            return
+        if text[-1] not in ".!?:":
+            text += "."
+        paragraphs.append(text)
+
+    for raw_line in raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        stripped = raw_line.strip()
+        if not stripped or RULE_OR_DECOR.match(stripped):
+            flush()
+            continue
+        if drop_references and REFERENCES_HEADING.match(stripped):
+            flush()
+            return paragraphs
+        starts_block = bool(re.match(r"^(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s+)", stripped))
+        if starts_block:
+            flush()
+        cleaned = _clean_plain_line(stripped)
+        if cleaned:
+            current.append(cleaned)
+        if re.match(r"^#{1,6}\s+", stripped):
+            flush()
+    flush()
+    return paragraphs
 
 
 def filter_paragraphs(paragraphs: List[str], search: Sequence[str], exclude: Sequence[str]) -> List[str]:
@@ -288,6 +340,57 @@ def parse_pages(spec: Optional[str], total: int) -> List[int]:
     return out
 
 
+RULE_OR_DECOR = re.compile(r"^\s*[─—\-=*_★\s]{3,}\s*$")
+MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+
+
+def _clean_plain_line(line: str) -> str:
+    """Strips Markdown formatting markers from a single line of plain/Markdown text."""
+    line = MD_LINK.sub(r"\1", line)
+    line = re.sub(r"^\s*>\s?", "", line)
+    line = re.sub(r"^\s*#{1,6}\s+", "", line)
+    line = re.sub(r"^\s*[-*+]\s+", "", line)
+    line = line.replace("★", "").replace("`", "").replace("**", "").replace("__", "")
+    line = re.sub(r"[─—]{2,}", "", line)
+    return re.sub(r"\s+", " ", line).strip()
+
+
+def clean_text_file(raw_text: str, drop_references: bool = False) -> List[str]:
+    """Raw .txt/.md text in, a list of clean spoken paragraphs out (keeps short headings)."""
+    paragraphs: List[str] = []
+    current: List[str] = []
+
+    def flush() -> None:
+        if not current:
+            return
+        text = re.sub(r"\s+", " ", " ".join(current)).strip()
+        current.clear()
+        if not text:
+            return
+        if text[-1] not in ".!?:":
+            text += "."
+        paragraphs.append(text)
+
+    for raw_line in raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        stripped = raw_line.strip()
+        if not stripped or RULE_OR_DECOR.match(stripped):
+            flush()
+            continue
+        if drop_references and REFERENCES_HEADING.match(stripped):
+            flush()
+            return paragraphs
+        starts_block = bool(re.match(r"^(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s+)", stripped))
+        if starts_block:
+            flush()
+        cleaned = _clean_plain_line(stripped)
+        if cleaned:
+            current.append(cleaned)
+        if re.match(r"^#{1,6}\s+", stripped):
+            flush()
+    flush()
+    return paragraphs
+
+
 def extract_pages(pdf_path: Path, pages_spec: Optional[str]) -> List[str]:
     try:
         from pypdf import PdfReader
@@ -325,21 +428,21 @@ def merge_parts(parts: List[Path], out: Path, rate: int) -> float:
     return frames / rate
 
 
-def default_output(pdf: Path) -> Path:
-    return DEFAULT_OUTPUT_DIR / f"{pdf.stem}{OUTPUT_SUFFIX}.wav"
+def default_output(source: Path) -> Path:
+    return DEFAULT_OUTPUT_DIR / f"{source.stem}{OUTPUT_SUFFIX}.wav"
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Read a PDF aloud in your cloned voice.",
+    p = argparse.ArgumentParser(description="Read a PDF, text, or Markdown file aloud in your cloned voice.",
                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    p.add_argument("pdf", type=Path, help="PDF to read.")
+    p.add_argument("source", type=Path, metavar="FILE", help="PDF, .txt, or .md file to read.")
     p.add_argument("-o", "--output", type=Path, default=None,
-                   help=f"Output WAV (default: {DEFAULT_OUTPUT_DIR.name}/<pdf name>{OUTPUT_SUFFIX}.wav).")
+                   help=f"Output WAV (default: {DEFAULT_OUTPUT_DIR.name}/<file name>{OUTPUT_SUFFIX}.wav).")
     p.add_argument("--voice", type=Path, default=DEFAULT_VOICE, help=f"Saved voice .npz (default: {DEFAULT_VOICE.name}).")
-    p.add_argument("--language", "-l", default=DEFAULT_LANGUAGE, help="Language of the PDF text (default: en).")
-    p.add_argument("--pages", help="Pages to read, 1-based, e.g. '3-10' or '1,4,6-8'.")
+    p.add_argument("--language", "-l", default=DEFAULT_LANGUAGE, help="Language of the input text (default: en).")
+    p.add_argument("--pages", help="Pages to read (PDF only), 1-based, e.g. '3-10' or '1,4,6-8'.")
     p.add_argument("--search", nargs="+", default=[], metavar="WORD", help="Keep only paragraphs containing any of these words.")
     p.add_argument("--exclude", nargs="+", default=[], metavar="WORD", help="Drop paragraphs containing any of these words.")
     p.add_argument("--drop-references", action="store_true", help="Stop reading at a References/Bibliography heading.")
@@ -358,20 +461,33 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def prepare_text(args: argparse.Namespace) -> List[str]:
-    with stage("pdf-extract"):
-        raw = extract_pages(args.pdf, args.pages)
-    if not any(page.strip() for page in raw):
-        sys.exit("ERROR: no text layer found. This looks like a scanned PDF; OCR is not supported yet.")
+    is_pdf = args.source.suffix.lower() == ".pdf"
+    if is_pdf:
+        with stage("pdf-extract"):
+            raw = extract_pages(args.source, args.pages)
+        if not any(page.strip() for page in raw):
+            sys.exit("ERROR: no text layer found. This looks like a scanned PDF; OCR is not supported yet.")
+        with stage("text-clean"):
+            cleaned = clean_pages(raw, args.drop_references)
+    else:
+        if args.pages:
+            log.warning("--pages is ignored for non-PDF files.")
+        with stage("text-read"):
+            raw_text = args.source.read_text(encoding="utf-8")
+        with stage("text-clean"):
+            cleaned = clean_text_file(raw_text, args.drop_references)
 
-    with stage("text-clean"):
-        cleaned = clean_pages(raw, args.drop_references)
-        paragraphs = filter_paragraphs(cleaned, args.search, args.exclude)
-        log.debug("paragraphs: %d after cleaning, %d after search/exclude filters", len(cleaned), len(paragraphs))
+    paragraphs = filter_paragraphs(cleaned, args.search, args.exclude)
+    log.debug("paragraphs: %d after cleaning, %d after search/exclude filters", len(cleaned), len(paragraphs))
     if not paragraphs:
         sys.exit("ERROR: nothing left to read after filtering.")
 
     words = sum(len(p.split()) for p in paragraphs)
-    log.info("%d page(s) → %d paragraph(s), %d words (~%.0f min of speech)", len(raw), len(paragraphs), words, words / 150)
+    if is_pdf:
+        log.info("%d page(s) → %d paragraph(s), %d words (~%.0f min of speech)", len(raw), len(paragraphs), words,
+                 words / 150)
+    else:
+        log.info("%d paragraph(s), %d words (~%.0f min of speech)", len(paragraphs), words, words / 150)
     return paragraphs
 
 
@@ -460,8 +576,8 @@ def main() -> None:
         heartbeat.start()
     log_environment(args)
     try:
-        if not args.pdf.is_file():
-            sys.exit(f"ERROR: PDF not found: {args.pdf}")
+        if not args.source.is_file():
+            sys.exit(f"ERROR: file not found: {args.source}")
         paragraphs = prepare_text(args)
 
         if args.save_text:
@@ -474,7 +590,7 @@ def main() -> None:
         if not args.voice.is_file():
             sys.exit(f"ERROR: voice file not found: {args.voice}\n"
                      f"Create one: python3 demo.py -r <3-10 s clip> -t \"<its transcript>\" --save-voice {args.voice.name}")
-        out = args.output or default_output(args.pdf)
+        out = args.output or default_output(args.source)
         out.parent.mkdir(parents=True, exist_ok=True)
         synthesize(args, paragraphs, out)
     except KeyboardInterrupt:
